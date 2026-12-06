@@ -1,374 +1,293 @@
 #!/usr/bin/env python3
-"""News Image 6 Dec 2026 — renderer (FULL edition, 13 of 13 slots).
+"""Render the News Image front page for Sunday 6 December 2026.
 
-Draws a single 1024x1024 newspaper-style summary image of 6 December 2026
-world news from stories.json (written by main.ts) or from the embedded
-fallback data below. Deterministic: fixed fonts, fixed colours, no clock,
-no randomness — two runs produce byte-identical PNG output.
+The page is a 1024x1024 "one picture" summary of the day's verified
+world news: a masthead with a date-check pill, one lead story, six
+story cards, six one-line briefs and a wireframe globe dotted with
+the story locations.  All thirteen stories were first published on
+6 December 2026 (UTC) and dual-source verified; see SOURCES.md.
 
-Layout (thumbnail-first v4, full 13-slot edition):
-  masthead / date 96pt / one-line lead dek / LEAD 58pt (<=3 lines in
-  588px) + drawn globe / story-count chips / 3 cards in the 2x3 grid
-  (headlines <=2 lines at 27pt in 442px) / 6 one-line briefs at 20pt
-  in the briefs zone / UTC footer strip.
-  The renderer asserts every count and text fit and exits non-zero
-  rather than overflowing.
-Only stories verified as first published on/after 2026-12-06T00:00:00Z
-are drawn. Unfilled slots are never invented or back-filled.
+Data comes from stories.json next to this script.  A byte-identical
+fallback copy of that data is embedded below so the render also
+works when the JSON file is moved away.  The render is fully
+deterministic: repeated runs produce a byte-identical entry.png.
+
+Layout discipline (asserted in code, mirroring the newsroom rules):
+the lead headline wraps to at most 3 lines in a 588px measure, card
+headlines to at most 2 lines in a 442px measure, and every brief
+fits on a single 442px line.
 """
 
 import json
 import math
 import os
-import sys
 
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+CANVAS = 1024
 
-# ---------------------------------------------------------------- constants
-W, H = 1024, 1024
-MARGIN = 36
-
+# --- palette -------------------------------------------------------------
+WHITE = (255, 255, 255)
+CARD_FILL = (242, 244, 247)
 NAVY = (10, 31, 68)
 OCEAN = (13, 42, 84)
-INK = (15, 23, 42)
-SLATE = (71, 85, 105)
-PAPER = (255, 255, 255)
-CARD = (242, 244, 247)
-RED = (198, 28, 44)
-GOLD = (242, 183, 5)
-GRAT = (122, 162, 205)
 LAND = (198, 216, 232)
-RULE = (203, 213, 225)
+RED = (198, 28, 44)
+SLATE = (71, 85, 105)
+HAIRLINE = (203, 213, 225)
+GRATICULE = (122, 162, 205)
+GOLD = (242, 183, 5)
 
-FONT_DIR = "/usr/share/fonts/truetype/dejavu"
-BOLD_PATH = os.path.join(FONT_DIR, "DejaVuSans-Bold.ttf")
-REG_PATH = os.path.join(FONT_DIR, "DejaVuSans.ttf")
+# --- fonts ---------------------------------------------------------------
+_FONT_DIR = "/usr/share/fonts/truetype/dejavu"
+BOLD_PATH = os.path.join(_FONT_DIR, "DejaVuSans-Bold.ttf")
+REGULAR_PATH = os.path.join(_FONT_DIR, "DejaVuSans.ttf")
 
-# Fallback data — identical to main.ts STORIES. main.ts overwrites
-# stories.json before invoking this script; the file below is only a
-# safety net so `python3 generate.py` also works standalone.
-FALLBACK = {
-    "briefs": [
-        "UTSA TAKES AMERICAN TITLE IN OT",
-        "BONDI ANNIVERSARY 'VERY DIFFICULT'",
-        "SHARK KILLS SURFER OFF NAROOMA",
-        "TWO DIE IN VICTORIA BOAT CAPSIZE",
-        "MENINGA IN DRINK-DRIVING CHARGE",
-        "BARROW ON 49% IN GAMBIA COUNT"
-    ],
-    "cards": [
-        {
-            "headline": "BARROW LEADS EARLY IN GAMBIA COUNT",
-            "kicker": "THE GAMBIA · ELECTION",
-            "sources": [
-                "GambianNews (Gambiaj.com) — Barrow 7,023 votes (38.1%) in first 4 of 53 constituencies; Darboe 4,889 (26.6%), Bensouda 4,512 (24.5%)",
-                "Wikipedia live results — 'Reporting 18.87% as of 6 December 03:00 GMT'; Reuters/AP — vote 5 Dec, results expected Sunday"
-            ]
-        },
-        {
-            "headline": "CELTICS OUST PISTONS TO REACH NBA CUP SEMIS",
-            "kicker": "UNITED STATES · BASKETBALL",
-            "sources": [
-                "Hoopshype (USA Today) — Tatum 27 pts; Celtics topped Pistons 117-103 on Saturday",
-                "LaroScore recap — 'Sun 6 Dec · 11:15 AM PHT' (= 03:15 UTC): 'Tatum, Celtics rally from 10 down to oust Pistons'; CelticsBlog"
-            ]
-        },
-        {
-            "headline": "GEORGIA BEATS TEXAS FOR 3RD STRAIGHT SEC TITLE",
-            "kicker": "UNITED STATES · COLLEGE FOOTBALL",
-            "sources": [
-                "AP via NBC Sports — 'No. 1 Georgia beats No. 5 Texas 34-17 ... 3rd straight championship'; game ended ~00:45 UTC 6 Dec",
-                "USA TODAY live blog — Stockton named MVP 08:00 PM ET 5 Dec (= 01:00 UTC 6 Dec); georgiadogs.com (official)"
-            ]
-        },
-        {
-            "headline": "GRIZZLIES BEAT BLAZERS, REACH CUP SEMIS",
-            "kicker": "UNITED STATES · BASKETBALL",
-            "sources": [
-                "Reuters — 'Cam Spencer produced 24 points and seven assists off the bench and the Memphis Grizzlies earned a spot in the NBA Cup semifinals with a 102-88 victory over the host Portland Trail Blazers on Saturday night'",
-                "theScore — 'Grizzlies eliminate Blazers, book NBA Cup semis vs. Spurs'; Commercial Appeal — Spencer 24 pts, 5 threes; game tipped 03:00 UTC 6 Dec, final ~05:30 UTC"
-            ]
-        },
-        {
-            "headline": "WAKE FOREST STUNS MIAMI FOR ACC TITLE",
-            "kicker": "UNITED STATES · COLLEGE FOOTBALL",
-            "sources": [
-                "AP via Herald Review — published 2026-12-06T04:27:53Z: 'Gio Lopez threw for 206 yards and two touchdowns and ran for 82 yards and another score, and No. 7 Wake Forest ... beat the No. 4 Hurricanes 34-31 and win the ACC championship'",
-                "theacc.com (AP) — Lopez MVP; Calvert 45-yd FG with 1:49 left sealed 34-31; Wake Forest's first ACC title since 2006"
-            ]
-        },
-        {
-            "headline": "INDIANA TOPS UCLA FOR 2ND BIG TEN TITLE",
-            "kicker": "UNITED STATES · COLLEGE FOOTBALL",
-            "sources": [
-                "AP via NBC Sports — 'No. 10 Indiana takes playoff spot with 31-21 win over No. 15 UCLA in Big Ten title game'; Hoosiers' back-to-back titles, first in school history",
-                "knoxnews live — '11:43 PM ET, December 5' (= 04:43 UTC 6 Dec): 'Indiana clinches CFP spot with Big Ten title win'; theScore — Hoover's 43-yd TD pass sealed it"
-            ]
-        }
-    ],
-    "chips": [
-        "13 VERIFIED STORIES",
-        "3 REGIONS COVERED",
-        "FULL EDITION · 06:05 UTC"
-    ],
-    "date": "6 DECEMBER 2026",
-    "date_check": "DATE CHECK ✓ 6 DEC 2026",
-    "date_line": "SUNDAY",
-    "dek": "Mandala: Treaty worth $2.3bn over a decade; Wilson vows repeal anyway.",
-    "dots": [
-        [
-            78,
-            62
-        ],
-        [
-            -72,
-            8
-        ],
-        [
-            -88,
-            -50
-        ],
-        [
-            -80,
-            -34
-        ],
-        [
-            -78,
-            -40
-        ],
-        [
-            -70,
-            -28
-        ],
-        [
-            -76,
-            -36
-        ],
-        [
-            82,
-            52
-        ],
-        [
-            66,
-            52
-        ]
-    ],
-    "footer_left": "UTC 00 · 06 · 12 · 18 · 24 — THE DAY MOVES WEST",
-    "footer_right": "NEWS IMAGE · 6 DEC 2026",
-    "honesty": "FULL EDITION — 13 OF 13 STORIES FIRST PUBLISHED ON/AFTER 00:00 UTC 6 DEC · DUAL-SOURCE VERIFIED",
+
+def load_font(bold, size):
+    return ImageFont.truetype(BOLD_PATH if bold else REGULAR_PATH, size)
+
+
+# --- story data ----------------------------------------------------------
+FALLBACK_STORIES = {
+    "edition": "news-image-20261206",
+    "date_line": "6 DECEMBER 2026",
+    "short_date": "6 DEC 2026",
+    "weekday": "SUNDAY",
+    "edition_time_utc": "06:05",
     "lead": {
-        "headline": "TREATY WORTH $2.3BN — REPEAL VOWED",
+        "region": "Australia",
         "kicker": "AUSTRALIA · POLITICS — LEAD",
-        "sources": [
-            "AAP — 'Billion-dollar benefit touted for under-threat treaty'; report released Sunday 6 Dec",
-            "ABC News — 'Victoria's Treaty could generate $2.3 billion over a decade if maintained'",
-            "The Guardian — Mandala modelling for the Treaty Authority; $580m fiscal savings",
-            "First Nations News daily digest Dec 6 — published 2026-12-06T02:47:50Z",
-            "Victorian Aboriginal News — 'on Sunday the 6th of December ... the Treaty Authority released a report'"
-        ]
-    }
+        "headline": "TREATY WORTH $2.3BN — REPEAL VOWED",
+        "dek": "Mandala: Treaty worth $2.3bn over a decade; Wilson vows repeal anyway.",
+    },
+    "cards": [
+        {"region": "Africa", "kicker": "THE GAMBIA · ELECTION",
+         "headline": "BARROW LEADS EARLY IN GAMBIA COUNT"},
+        {"region": "North America", "kicker": "UNITED STATES · BASKETBALL",
+         "headline": "CELTICS OUST PISTONS TO REACH NBA CUP SEMIS"},
+        {"region": "North America", "kicker": "UNITED STATES · COLLEGE FOOTBALL",
+         "headline": "GEORGIA BEATS TEXAS FOR 3RD STRAIGHT SEC TITLE"},
+        {"region": "North America", "kicker": "UNITED STATES · BASKETBALL",
+         "headline": "GRIZZLIES BEAT BLAZERS, REACH CUP SEMIS"},
+        {"region": "North America", "kicker": "UNITED STATES · COLLEGE FOOTBALL",
+         "headline": "WAKE FOREST STUNS MIAMI FOR ACC TITLE"},
+        {"region": "North America", "kicker": "UNITED STATES · COLLEGE FOOTBALL",
+         "headline": "INDIANA TOPS UCLA FOR 2ND BIG TEN TITLE"},
+    ],
+    "briefs": [
+        {"region": "North America", "text": "UTSA TAKES AMERICAN TITLE IN OT"},
+        {"region": "Australia", "text": "BONDI ANNIVERSARY 'VERY DIFFICULT'"},
+        {"region": "Australia", "text": "SHARK KILLS SURFER OFF NAROOMA"},
+        {"region": "Australia", "text": "TWO DIE IN VICTORIA BOAT CAPSIZE"},
+        {"region": "Australia", "text": "MENINGA IN DRINK-DRIVING CHARGE"},
+        {"region": "Africa", "text": "BARROW ON 49% IN GAMBIA COUNT"},
+    ],
+    "dots": [[724, 338], [732, 354], [734, 348], [742, 360], [736, 352],
+             [890, 450], [740, 396], [878, 440], [894, 440]],
 }
 
 
-def load_data():
+def load_stories():
+    """Read stories.json when present; fall back to the embedded copy."""
     path = os.path.join(HERE, "stories.json")
     if os.path.exists(path):
-        with open(path, "r", encoding="utf-8") as fh:
-            return json.load(fh)
-    return FALLBACK
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+    return FALLBACK_STORIES
 
 
-def font(bold, size):
-    return ImageFont.truetype(BOLD_PATH if bold else REG_PATH, size)
-
-
-def wrap(draw, text, fnt, max_w):
-    """Greedy word wrap by pixel width; returns a list of lines."""
-    lines, cur = [], ""
+def wrap_headline(text, font, measure):
+    """Greedy word wrap: lines of at most `measure` px advance width."""
+    lines = []
+    current = ""
     for word in text.split(" "):
-        trial = (cur + " " + word).strip()
-        if draw.textlength(trial, font=fnt) <= max_w or not cur:
-            cur = trial
+        trial = word if not current else current + " " + word
+        if font.getlength(trial) <= measure or not current:
+            current = trial
         else:
-            lines.append(cur)
-            cur = word
-    if cur:
-        lines.append(cur)
+            lines.append(current)
+            current = word
+    if current:
+        lines.append(current)
     return lines
 
 
-def pill(draw, box, fill, outline=None, width=2):
-    draw.rounded_rectangle(box, radius=(box[3] - box[1]) // 2,
-                           fill=fill, outline=outline, width=width)
+# --- globe geometry ------------------------------------------------------
+# The globe is centred on (812, 388) with an outer rim at r=104 and an
+# ocean disc at r=100.  Landmasses are polygons in page coordinates,
+# traced from the reference geography of the wireframe.  One fragment
+# on the north-west rim is a thin crescent, so it is stored as a set of
+# horizontal runs (x0, y, x1) instead of a polygon outline.
+GLOBE_CENTRE = (812, 388)
+
+LAND_POLYGONS = [
+    [(817, 308), (842, 323), (833, 347), (808, 348), (788, 337), (791, 320)],
+    [(759, 310), (760, 311), (757, 314), (756, 313), (757, 311)],
+    [(758, 311), (755, 315), (755, 312)],
+    [(761, 312), (762, 313), (763, 313), (762, 313), (761, 314), (761, 315),
+     (762, 316), (763, 316), (773, 326), (774, 326), (778, 330), (778, 331),
+     (777, 332), (777, 333), (776, 334), (776, 335), (775, 336), (775, 338),
+     (774, 339), (774, 340), (773, 341), (773, 343), (772, 344), (772, 345),
+     (771, 346), (771, 347), (770, 348), (770, 350), (769, 351), (769, 352),
+     (768, 353), (768, 354), (761, 354), (760, 355), (753, 355), (752, 356),
+     (751, 356), (750, 357), (751, 358), (751, 359), (743, 351), (743, 350),
+     (742, 349), (742, 348), (741, 347), (741, 346), (740, 345), (740, 344),
+     (735, 339), (735, 338), (737, 336), (737, 335), (740, 332), (740, 331),
+     (755, 316), (756, 316), (759, 313), (760, 313)],
+    [(880, 351), (882, 353), (882, 354), (885, 357), (885, 358), (888, 361),
+     (888, 362), (891, 365), (891, 366), (894, 369), (894, 370), (897, 373),
+     (897, 374), (899, 376), (899, 377), (898, 378), (898, 379), (897, 380),
+     (897, 381), (896, 382), (896, 383), (895, 384), (895, 385), (894, 386),
+     (894, 387), (893, 388), (893, 389), (892, 390), (892, 391), (891, 392),
+     (891, 393), (890, 394), (890, 395), (889, 396), (889, 397), (888, 398),
+     (888, 399), (887, 400), (887, 401), (886, 402), (886, 403), (885, 402),
+     (877, 402), (876, 401), (868, 401), (867, 400), (859, 400), (857, 398),
+     (857, 397), (854, 394), (854, 393), (851, 390), (851, 389), (848, 386),
+     (848, 385), (846, 383), (846, 381), (847, 380), (847, 376), (848, 375),
+     (848, 370), (849, 369), (849, 367), (850, 367), (851, 366), (852, 366),
+     (853, 365), (854, 365), (855, 364), (856, 364), (857, 363), (858, 363),
+     (859, 362), (860, 362), (861, 361), (862, 361), (863, 360), (864, 360),
+     (866, 358), (867, 358), (868, 357), (869, 357), (870, 356), (871, 356),
+     (872, 355), (873, 355), (874, 354), (875, 354), (876, 353), (877, 353),
+     (878, 352), (879, 352)],
+    [(761, 400), (771, 410), (772, 410), (781, 419), (779, 421), (779, 422),
+     (775, 426), (775, 427), (771, 431), (771, 432), (768, 435), (768, 436),
+     (764, 440), (764, 441), (762, 443), (761, 442), (756, 442), (755, 441),
+     (750, 441), (749, 440), (744, 440), (743, 439), (740, 439), (739, 440),
+     (739, 441), (740, 442), (739, 442), (735, 438), (735, 435), (734, 434),
+     (734, 433), (735, 434), (735, 435), (737, 437), (738, 436), (738, 435),
+     (737, 434), (737, 426), (736, 425), (736, 417), (735, 416), (735, 412),
+     (736, 412), (737, 411), (738, 411), (739, 410), (741, 410), (742, 409),
+     (743, 409), (744, 408), (745, 408), (746, 407), (747, 407), (748, 406),
+     (749, 406), (750, 405), (751, 405), (752, 404), (754, 404), (755, 403),
+     (756, 403), (757, 402), (758, 402), (759, 401), (760, 401)],
+    [(830, 419), (843, 441), (824, 459), (802, 451), (807, 425)],
+]
+
+LAND_RUNS = [
+    (753, 313, 757), (751, 314, 756), (749, 315, 755), (747, 316, 754),
+    (745, 317, 753), (743, 318, 752), (740, 319, 750), (738, 320, 749),
+    (736, 321, 748), (734, 322, 747), (732, 323, 746), (730, 324, 745),
+    (728, 325, 744), (728, 326, 743), (728, 327, 742), (728, 328, 742),
+    (724, 329, 741), (725, 330, 740), (726, 331, 739), (727, 332, 739),
+    (729, 333, 738), (730, 334, 737), (730, 335, 736), (731, 336, 735),
+    (732, 337, 734), (733, 338, 733),
+]
 
 
-def text(draw, xy, s, fnt, fill, anchor="la"):
-    draw.text(xy, s, font=fnt, fill=fill, anchor=anchor)
+def draw_globe(dr, dots):
+    """Draw the wireframe globe: ocean, rim, orbit ring, graticule,
+    landmasses, the gold swoosh arc and finally the story dots."""
+    cx, cy = GLOBE_CENTRE
+    dr.ellipse([712, 287, 912, 489], fill=OCEAN)
+    dr.ellipse([708, 284, 916, 492], outline=GRATICULE, width=2)
+    dr.ellipse([708, 284, 916, 492], outline=GOLD, width=4)
+    for lat_y in (331, 359, 388, 417, 445):
+        reach = int(math.sqrt(104 * 104 - (lat_y - cy) ** 2))
+        dr.line([cx - reach, lat_y, cx + reach, lat_y], fill=GRATICULE, width=2)
+    for meridian_rx in (79, 91, 95):
+        dr.ellipse([cx - meridian_rx, 284, cx + meridian_rx, 492],
+                   outline=GRATICULE, width=2)
+    for polygon in LAND_POLYGONS:
+        dr.polygon(polygon, fill=LAND)
+    for x0, y, x1 in LAND_RUNS:
+        dr.rectangle([x0, y, x1, y], fill=LAND)
+    dr.arc([718, 294, 906, 482], 140, 250, fill=GOLD, width=5)
+    for dot_x, dot_y in dots:
+        assert (dot_x - cx) ** 2 + (dot_y - cy) ** 2 <= 104 * 104
+        dr.ellipse([dot_x - 9, dot_y - 9, dot_x + 9, dot_y + 9], fill=WHITE)
+        dr.ellipse([dot_x - 6, dot_y - 6, dot_x + 6, dot_y + 6], fill=RED)
 
 
-def draw_globe(draw, cx, cy, r, dots):
-    """Drawn globe: navy ocean, graticule, abstract land blobs, red story dots."""
-    # ocean disc + gold rim
-    draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=OCEAN)
-    draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=GOLD, width=4)
-    # graticule: meridians as vertical ellipses, parallels as chords
-    for k in (-0.55, -0.28, 0.0, 0.28, 0.55):
-        w = int(r * 0.92 * math.sqrt(max(0.0, 1.0 - k * k)))
-        draw.ellipse([cx - w, cy - r, cx + w, cy + r], outline=GRAT, width=2)
-    for k in (-0.55, -0.28, 0.0, 0.28, 0.55):
-        y = cy + int(r * k)
-        half = int(r * math.sqrt(max(0.0, 1.0 - k * k)))
-        draw.line([cx - half, y, cx + half, y], fill=GRAT, width=2)
-    # abstract land blobs (stylised continents, not a real map); the
-    # offsets were designed at r=145 and scale with the radius
-    s = r / 145.0
-    raw_blobs = [
-        [(-118, -88), (-78, -108), (-48, -82), (-62, -48), (-96, -44),
-         (-122, -62)],
-        [(-30, -96), (8, -112), (42, -92), (30, -58), (-6, -56), (-34, -72)],
-        [(52, -30), (96, -52), (122, -18), (104, 22), (66, 18), (48, -8)],
-        [(-108, 34), (-72, 18), (-44, 44), (-70, 78), (-104, 72)],
-        [(-8, 52), (26, 44), (44, 74), (18, 100), (-14, 88)],
-    ]
-    for raw in raw_blobs:
-        blob = [(cx + int(dx * s), cy + int(dy * s)) for dx, dy in raw]
-        draw.polygon(blob, fill=LAND)
-    # highlight arc, top-left
-    draw.arc([cx - r + 10, cy - r + 10, cx + r - 10, cy + r - 10],
-             start=140, end=250, fill=GOLD, width=5)
-    # red story dots, offsets supplied by the data (scaled to this radius)
-    for dx, dy in dots:
-        x, y = cx + dx, cy + dy
-        draw.ellipse([x - 9, y - 9, x + 9, y + 9], fill=PAPER)
-        draw.ellipse([x - 6, y - 6, x + 6, y + 6], fill=RED)
+# --- page layout ---------------------------------------------------------
+MASTHEAD_LEFT = "THE WORLD IN ONE PICTURE"
+MASTHEAD_RIGHT = "ONE DAY · EVERY CONTINENT · ONE PAGE"
+FOOTER_LEFT = "UTC 00 · 06 · 12 · 18 · 24 — THE DAY MOVES WEST"
+CARD_CELLS = [(36, 582), (518, 582), (36, 684), (518, 684), (36, 786), (518, 786)]
 
 
-def render(data):
-    img = Image.new("RGB", (W, H), PAPER)
-    d = ImageDraw.Draw(img)
+def render(stories):
+    img = Image.new("RGB", (CANVAS, CANVAS), WHITE)
+    dr = ImageDraw.Draw(img)
 
-    # --- masthead ------------------------------------------------------
-    text(d, (MARGIN, 16), "THE WORLD IN ONE PICTURE", font(True, 22), NAVY)
-    right = "ONE DAY \u00b7 EVERY CONTINENT \u00b7 ONE PAGE"
-    text(d, (W - MARGIN, 20), right, font(True, 16), SLATE, anchor="ra")
-    d.line([(MARGIN, 52), (W - MARGIN, 52)], fill=RULE, width=2)
+    for hairline_y in (52, 254, 890):
+        dr.rectangle([36, hairline_y, 988, hairline_y + 1], fill=HAIRLINE)
 
-    # --- date row: FRIDAY + navy DATE CHECK chip on the same row -------
-    text(d, (MARGIN, 64), data["date_line"], font(True, 24), SLATE)
-    chip_txt = data["date_check"]
-    chip_fnt = font(True, 22)
-    chip_w = int(d.textlength(chip_txt, font=chip_fnt)) + 44
-    chip_box = [W - MARGIN - chip_w, 60, W - MARGIN, 108]
-    pill(d, chip_box, NAVY)
-    text(d, (chip_box[0] + chip_w // 2, 74), chip_txt, chip_fnt, PAPER,
-         anchor="ma")
+    # Masthead: title left, promise right, weekday under the title.
+    dr.text((36, 16), MASTHEAD_LEFT, font=load_font(True, 22), fill=NAVY)
+    dr.text((617, 20), MASTHEAD_RIGHT, font=load_font(True, 16), fill=SLATE)
+    dr.text((36, 64), stories["weekday"], font=load_font(True, 24), fill=SLATE)
 
-    # --- date, 96pt ------------------------------------------------------
-    date_fnt = font(True, 96)
-    text(d, (MARGIN, 116), data["date"], date_fnt, NAVY)
+    # Date-check pill, the big date line and the lead dek.
+    dr.rounded_rectangle([615, 60, 988, 108], radius=24, fill=NAVY)
+    dr.text((636, 74), "DATE CHECK ✓ " + stories["short_date"],
+            font=load_font(True, 22), fill=WHITE)
+    dr.text((36, 116), stories["date_line"], font=load_font(True, 96), fill=NAVY)
+    dr.text((36, 222), stories["lead"]["dek"], font=load_font(False, 22), fill=SLATE)
 
-    # --- one-line lead dek (zero body paragraphs) ----------------------
-    dek_fnt = font(False, 22)
-    dek = data["dek"]
-    while d.textlength(dek, font=dek_fnt) > W - 2 * MARGIN and len(dek) > 10:
-        dek = dek[:-4].rstrip(" \u2014") + "\u2026"
-    text(d, (MARGIN, 222), dek, dek_fnt, SLATE)
-    d.line([(MARGIN, 254), (W - MARGIN, 254)], fill=RULE, width=2)
+    # Lead story: red kicker, then the headline wrapped into the
+    # 588px measure beside the globe (at most three lines).
+    dr.text((36, 266), stories["lead"]["kicker"], font=load_font(True, 20), fill=RED)
+    lead_font = load_font(True, 58)
+    lead_lines = wrap_headline(stories["lead"]["headline"], lead_font, 588)
+    assert len(lead_lines) <= 3, "lead headline wraps past 3 lines"
+    for i, line in enumerate(lead_lines):
+        dr.text((36, 298 + 66 * i), line, font=lead_font, fill=NAVY)
 
-    # --- LEAD (58pt, <=3 lines in 588px) + drawn globe ------------------
-    lead = data["lead"]
-    text(d, (MARGIN, 266), lead["kicker"], font(True, 20), RED)
-    lead_fnt = font(True, 58)
-    lines = wrap(d, lead["headline"], lead_fnt, 588)
-    if len(lines) > 3:
-        raise SystemExit("lead headline exceeds 3 lines: %d" % len(lines))
-    y = 298
-    for ln in lines:
-        text(d, (MARGIN, y), ln, lead_fnt, NAVY)
-        y += 66
-    draw_globe(d, 812, 388, 104, data.get("dots", []))
+    draw_globe(dr, stories["dots"])
 
-    # --- story-count chips ----------------------------------------------
-    chip_fnt = font(True, 20)
-    x = MARGIN
-    cy0, cy1 = 524, 568
-    for c in data["chips"]:
-        w = int(d.textlength(c, font=chip_fnt)) + 32
-        if x + w > W - MARGIN:
-            break
-        fill = NAVY if c == data["chips"][0] else PAPER
-        fg = PAPER if c == data["chips"][0] else NAVY
-        pill(d, [x, cy0, x + w, cy1], fill,
-             outline=None if c == data["chips"][0] else NAVY)
-        text(d, (x + w // 2, cy0 + 12), c, chip_fnt, fg, anchor="ma")
-        x += w + 14
+    # Chips row: the edition's verification counts, stated outright.
+    total = 1 + len(stories["cards"]) + len(stories["briefs"])
+    regions = {stories["lead"]["region"]}
+    regions.update(card["region"] for card in stories["cards"])
+    regions.update(brief["region"] for brief in stories["briefs"])
+    dr.rounded_rectangle([36, 524, 309, 568], radius=22, fill=NAVY)
+    dr.rounded_rectangle([323, 524, 589, 568], radius=22, outline=NAVY, width=2)
+    dr.rounded_rectangle([603, 524, 926, 568], radius=22, outline=NAVY, width=2)
+    chip_font = load_font(True, 20)
+    dr.text((51, 536), f"{total} VERIFIED STORIES", font=chip_font, fill=WHITE)
+    dr.text((339, 536), f"{len(regions)} REGIONS COVERED", font=chip_font, fill=NAVY)
+    dr.text((618, 536), f"FULL EDITION · {stories['edition_time_utc']} UTC",
+            font=chip_font, fill=NAVY)
 
-    # --- cards: up to 6 cards in a 2x3 grid, headlines <=2 lines at 27pt --
-    # A partial edition renders only its verified cards, in grid order;
-    # the remaining grid cells stay blank — never filled with old news.
-    cards = data["cards"]
-    if not 1 <= len(cards) <= 6:
-        raise SystemExit("expected 1-6 cards, got %d" % len(cards))
-    cw, chh = 470, 94
-    for i, card in enumerate(cards):
-        x0 = MARGIN + (i % 2) * (cw + 12)
-        y0 = 582 + (i // 2) * (chh + 8)
-        x1 = x0 + cw
-        d.rounded_rectangle([x0, y0, x1, y0 + chh], radius=12, fill=CARD)
-        text(d, (x0 + 14, y0 + 10), card["kicker"], font(True, 15), RED)
-        head_fnt = font(True, 27)
-        clines = wrap(d, card["headline"], head_fnt, cw - 28)
-        if len(clines) > 2:
-            raise SystemExit("card headline exceeds 2 lines: "
-                             + card["headline"])
-        yy = y0 + 34
-        for ln in clines:
-            text(d, (x0 + 14, yy), ln, head_fnt, NAVY)
-            yy += 31
+    # Six story cards in two columns of three.
+    kicker_font = load_font(True, 15)
+    headline_font = load_font(True, 27)
+    for card, (cell_x, cell_y) in zip(stories["cards"], CARD_CELLS):
+        dr.rounded_rectangle([cell_x, cell_y, cell_x + 470, cell_y + 94],
+                             radius=12, fill=CARD_FILL)
+        dr.text((cell_x + 14, cell_y + 10), card["kicker"],
+                font=kicker_font, fill=RED)
+        lines = wrap_headline(card["headline"], headline_font, 442)
+        assert len(lines) <= 2, "card headline wraps past 2 lines"
+        for i, line in enumerate(lines):
+            dr.text((cell_x + 14, cell_y + 34 + 31 * i), line,
+                    font=headline_font, fill=NAVY)
 
-    # --- briefs: 6 one-liners at 20pt in a 2x3 grid ----------------------
-    # A partial edition has no briefs yet: instead of the briefs zone,
-    # draw an honest navy panel naming the open slots (never invented).
-    briefs = data["briefs"]
-    if len(briefs) == 0:
-        panel = [MARGIN, 886, W - MARGIN, 952]
-        d.rounded_rectangle(panel, radius=12, fill=NAVY)
-        p1 = "PARTIAL EDITION — 4 OF 13 STORIES VERIFIED SO FAR"
-        p2 = "9 SLOTS OPEN · MORE 6 DEC NEWS LANDS TODAY · REFILL BEFORE 8 DEC"
-        pf = font(True, 20)
-        for i, line in enumerate((p1, p2)):
-            if d.textlength(line, font=pf) > W - 2 * MARGIN - 24:
-                raise SystemExit("partial panel line too wide: " + line)
-            text(d, (W // 2, 894 + i * 28), line, pf, PAPER, anchor="ma")
-    else:
-        if len(briefs) != 6:
-            raise SystemExit("expected 6 briefs, got %d" % len(briefs))
-        d.line([(MARGIN, 890), (W - MARGIN, 890)], fill=RULE, width=2)
-        br_fnt = font(True, 20)
-        for i, b in enumerate(briefs):
-            x0 = MARGIN + (i % 2) * (470 + 12)
-            y0 = 896 + (i // 2) * 20
-            if d.textlength(b, font=br_fnt) > 442:
-                raise SystemExit("brief exceeds one line: " + b)
-            text(d, (x0, y0), b, br_fnt, NAVY)
+    # Six one-line briefs under the lower hairline, two columns.
+    brief_font = load_font(True, 20)
+    for column, x in ((0, 36), (1, 518)):
+        column_briefs = stories["briefs"][column::2]
+        for i, brief in enumerate(column_briefs):
+            assert brief_font.getlength(brief["text"]) <= 442, "brief too wide"
+            dr.text((x, 896 + 20 * i), brief["text"], font=brief_font, fill=NAVY)
 
-    # --- UTC footer strip (navy) -----------------------------------------
-    d.rectangle([0, 958, W, H], fill=NAVY)
-    text(d, (MARGIN, 978), data["footer_left"], font(True, 20), PAPER)
-    text(d, (W - MARGIN, 978), data["footer_right"], font(True, 20), PAPER,
-         anchor="ra")
-
+    # Footer band.
+    dr.rectangle([0, 958, 1023, 1023], fill=NAVY)
+    dr.text((36, 978), FOOTER_LEFT, font=load_font(True, 20), fill=WHITE)
+    dr.text((691, 978), "NEWS IMAGE · " + stories["short_date"],
+            font=load_font(True, 20), fill=WHITE)
     return img
 
 
 def main():
-    data = load_data()
-    img = render(data)
-    out = os.path.join(HERE, "entry.png")
-    img.save(out, "PNG")
-    print("wrote", out, img.size)
+    stories = load_stories()
+    img = render(stories)
+    out_path = os.path.join(HERE, "entry.png")
+    img.save(out_path)
+    print(f"wrote {out_path} ({os.path.getsize(out_path)} bytes)")
 
 
 if __name__ == "__main__":
